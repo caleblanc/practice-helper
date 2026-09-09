@@ -1194,6 +1194,10 @@ class App(ctk.CTk):
         self.gp_audio_sel  = cfg.get("gp_audio_sel", {})
         self.fit_tempo     = cfg.get("fit_tempo", True)
 
+        # Jobs waiting to run, and the one running now.
+        self._queue: list = []
+        self._current_job = None
+
         self._build()
 
     def persist(self):
@@ -1263,8 +1267,12 @@ class App(ctk.CTk):
 
         ctk.CTkFrame(self, height=1, fg_color=BORDER, corner_radius=0).pack(fill="x")
 
+        # Queue strip — packed only while something is waiting.
+        self._queue_bar = ctk.CTkFrame(self, fg_color=BG, height=32, corner_radius=0)
+
         # Bottom action bar — Process button centered
-        bottom = ctk.CTkFrame(self, fg_color=SURFACE, height=56, corner_radius=0)
+        bottom = self._bottom_bar = ctk.CTkFrame(self, fg_color=SURFACE, height=56,
+                                                 corner_radius=0)
         bottom.pack(fill="x")
         bottom.pack_propagate(False)
         bottom.columnconfigure(0, weight=1)
@@ -1544,6 +1552,92 @@ class App(ctk.CTk):
         self.after(0, lambda: self._status.configure(
             text=f"{n} of {len(tracks)} results have tabs", text_color=MUTED))
 
+    # ── job queue ─────────────────────────────────────────────────────────────
+
+    def _build_job(self, am_track, ss_song, ss_rev, ss_cats, ss_midi, ss_gp) -> dict:
+        """Freeze everything a run needs, so a queued job is deterministic.
+
+        The worker used to read the panels as it went, which is fine while
+        nothing else is happening but wrong for a queue: by the time job three
+        starts, the selections and tick boxes describe job five.
+        """
+        name = "?"
+        if am_track:
+            name = "%s — %s" % (am_track.get("artistName", ""),
+                                am_track.get("trackName", "Unknown"))
+        elif ss_song:
+            name = "%s — %s" % (ss_song.get("artist", ""), ss_song.get("title", "Unknown"))
+        return {
+            "name":       name,
+            "am_track":   am_track,
+            "ss_song":    ss_song,
+            "ss_rev":     ss_rev,
+            "ss_cats":    ss_cats,
+            "ss_midi":    ss_midi,
+            "ss_gp":      ss_gp,
+            "need_orig":  self.am_panel.download_original,
+            "need_od":    self.am_panel.download_od,
+            "need_nd":    self.am_panel.download_nd,
+            "sel_stems":  list(self.am_panel.selected_stems()),
+            "sel_combo":  list(self.am_panel.combined_stems()),
+            "gp_with_audio": bool(getattr(self, "gp_with_audio", False)),
+            "gp_audio_sel":  dict(getattr(self, "gp_audio_sel", None) or {}),
+            "fit_tempo":  bool(getattr(self, "fit_tempo", True)),
+        }
+
+    def _job_stages(self, job) -> list:
+        stages = []
+        if job["am_track"]:
+            stages.append("download")
+            if job["need_od"] or job["sel_stems"] or job["sel_combo"]:
+                stages.append("stems")
+        if job["ss_song"] and job["ss_midi"]:
+            stages.append("midi")
+        if job["ss_song"] and job["ss_gp"]:
+            stages.append("gp")
+        return stages
+
+    def _start_job(self, job):
+        self._current_job = job
+        self._process_btn.configure(state="normal", text="Add to queue")
+        self._show_progress(self._job_stages(job))
+        self._status.configure(text="Processing: %s" % job["name"], text_color=BLUE)
+        self._refresh_queue()
+        threading.Thread(target=self._process_thread, args=(job,), daemon=True).start()
+
+    def _enqueue(self, job):
+        self._queue.append(job)
+        self._refresh_queue()
+        self._status.configure(
+            text="Queued: %s  (%d waiting)" % (job["name"], len(self._queue)),
+            text_color=MUTED)
+
+    def _remove_queued(self, job):
+        if job in self._queue:
+            self._queue.remove(job)
+            self._refresh_queue()
+
+    def _refresh_queue(self):
+        """Show what is waiting, with a way to drop any of it."""
+        for w in self._queue_bar.winfo_children():
+            w.destroy()
+        if not self._queue:
+            self._queue_bar.pack_forget()
+            return
+        self._queue_bar.pack(fill="x", before=self._bottom_bar)
+        ctk.CTkLabel(self._queue_bar, text="Queued", text_color=MUTED,
+                     font=ctk.CTkFont(size=10, weight="bold")
+                     ).pack(side="left", padx=(16, 8))
+        for job in list(self._queue):
+            chip = ctk.CTkFrame(self._queue_bar, fg_color=SURFACE2, corner_radius=11)
+            chip.pack(side="left", padx=3, pady=5)
+            ctk.CTkLabel(chip, text=job["name"][:38], font=("", 10),
+                         text_color=MUTED).pack(side="left", padx=(9, 3), pady=2)
+            ctk.CTkButton(chip, text="✕", width=18, height=18, font=("", 10),
+                          fg_color="transparent", hover_color=BORDER, text_color=MUTED,
+                          command=lambda j=job: self._remove_queued(j)
+                          ).pack(side="left", padx=(0, 4))
+
     def _do_process(self):
         am_track  = self.am_panel.selected_track
         ss_song   = self.ss_panel.selected_song
@@ -1569,22 +1663,11 @@ class App(ctk.CTk):
                           % self.provider().name), text_color="#f0a060")
                 return
 
-        self._process_btn.configure(state="disabled", text="Processing…")
-        stages = []
-        if am_track:
-            stages.append("download")
-            if (self.am_panel.download_od or self.am_panel.selected_stems()
-                    or self.am_panel.combined_stems()):
-                stages.append("stems")
-        if ss_song and ss_midi:
-            stages.append("midi")
-        if ss_song and ss_gp:
-            stages.append("gp")
-        self._show_progress(stages)
-        self._status.configure(text="Processing…", text_color=BLUE)
-        threading.Thread(target=self._process_thread,
-                         args=(am_track, ss_song, ss_rev, ss_cats, ss_midi, ss_gp),
-                         daemon=True).start()
+        job = self._build_job(am_track, ss_song, ss_rev, ss_cats, ss_midi, ss_gp)
+        if self._current_job is not None:
+            self._enqueue(job)
+        else:
+            self._start_job(job)
 
     def _log_line(self, line: str):
         self.after(0, self._log.append, line)
@@ -1592,7 +1675,13 @@ class App(ctk.CTk):
     def _progress(self, stage: str, fraction: float):
         self.after(0, self._log.set_stage, stage, fraction)
 
-    def _process_thread(self, am_track, ss_song, ss_rev, ss_cats, ss_midi, ss_gp):
+    def _process_thread(self, job):
+        am_track = job["am_track"]
+        ss_song  = job["ss_song"]
+        ss_rev   = job["ss_rev"]
+        ss_cats  = job["ss_cats"]
+        ss_midi  = job["ss_midi"]
+        ss_gp    = job["ss_gp"]
         errors = []
 
         # Determine folder label from AM track (used by Songsterr download too)
@@ -1605,8 +1694,8 @@ class App(ctk.CTk):
         # Stems the embedded audio needs — these must be extracted too, or the
         # demucs run never produces them.
         audio_stems = []
-        if getattr(self, "gp_with_audio", False):
-            audio_stems = [k for k, v in (self.gp_audio_sel or {}).items() if v]
+        if job["gp_with_audio"]:
+            audio_stems = [k for k, v in (job["gp_audio_sel"] or {}).items() if v]
         audio_label = am_label
         if not audio_label and ss_song:
             audio_label = sanitize("%s - %s" % (ss_song.get("artist", "Unknown"),
@@ -1627,16 +1716,16 @@ class App(ctk.CTk):
             label  = am_label
             song_dir = self._song_dir(label)
 
-            need_orig  = self.am_panel.download_original
-            need_od    = self.am_panel.download_od
-            need_nd    = self.am_panel.download_nd
-            sel_stems  = self.am_panel.selected_stems()
-            sel_combo  = self.am_panel.combined_stems()
+            need_orig  = job["need_orig"]
+            need_od    = job["need_od"]
+            need_nd    = job["need_nd"]
+            sel_stems  = list(job["sel_stems"])
+            sel_combo  = list(job["sel_combo"])
             if audio_stems:
                 sel_stems = sorted(set(sel_stems) | {x for x in audio_stems if x != "drums"})
                 if "drums" in audio_stems:
                     need_od = True
-            if getattr(self, "gp_with_audio", False):
+            if job["gp_with_audio"]:
                 # The drum stem is the strongest alignment signal, and demucs
                 # separates it whether or not it goes into the mix. Keeping it
                 # costs one file and materially improves the offset; it is only
@@ -1707,8 +1796,8 @@ class App(ctk.CTk):
         if ss_thread:
             ss_thread.join()
 
-        if getattr(self, "gp_with_audio", False) and audio_label:
-            self._embed_audio(audio_label, errors)
+        if job["gp_with_audio"] and audio_label:
+            self._embed_audio(audio_label, errors, job)
 
         msg = "Done!" if not errors else f"Done with {len(errors)} error(s)."
         self.after(0, self._process_done, msg, list(errors))
@@ -1997,15 +2086,17 @@ class App(ctk.CTk):
             errors.append(f"Download failed: {e}")
             self._log_line(f"  ✗ Failed: {e}")
 
-    def _embed_audio(self, label: str, errors: list):
+    def _embed_audio(self, label: str, errors: list, job: dict | None = None):
         """Mix the chosen stems and attach them to the .gp, aligned to the drums."""
+        job = job or {}
         song_dir = self._song_dir(label)
         gp = song_dir / f"{label}.gp"
         if not gp.exists():
             msg = f"audio: no {gp.name} was produced"
             errors.append(msg); self._log_line("  ⚠ " + msg)
             return
-        wanted = [k for k, v in (self.gp_audio_sel or {}).items() if v]
+        sel = job.get("gp_audio_sel", getattr(self, "gp_audio_sel", None)) or {}
+        wanted = [k for k, v in sel.items() if v]
         if not wanted:
             msg = "audio: no stems ticked under Embed Audio"
             errors.append(msg); self._log_line("  ⚠ " + msg)
@@ -2015,7 +2106,7 @@ class App(ctk.CTk):
         nd = song_dir / f"{label} (ND).wav"
         if set(wanted) == sources - {"drums"} and nd.exists():
             self._log_line("  Using existing no-drums mix for the audio")
-            return self._attach(gp, song_dir, label, [str(nd)], errors)
+            return self._attach(gp, song_dir, label, [str(nd)], errors, job)
 
         parts, missing = [], []
         for name in wanted:
@@ -2031,9 +2122,10 @@ class App(ctk.CTk):
             return
         if missing:
             self._log_line(f"  ⚠ Missing stems, continuing without: {', '.join(missing)}")
-        return self._attach(gp, song_dir, label, parts, errors)
+        return self._attach(gp, song_dir, label, parts, errors, job)
 
-    def _attach(self, gp, song_dir, label: str, parts: list, errors: list):
+    def _attach(self, gp, song_dir, label: str, parts: list, errors: list,
+                job: dict | None = None):
         self._progress("gp", 0.5)
         self._log_line(f"▶ Attaching audio to {gp.name}")
         try:
@@ -2053,7 +2145,8 @@ class App(ctk.CTk):
             gp_audio.align_and_embed(str(gp), pool.get("drums"),
                                      str(mixed), str(gp) + ".tmp",
                                      log=self._log_line, stems=pool,
-                                     fit_tempo=bool(getattr(self, "fit_tempo", True)))
+                                     fit_tempo=bool((job or {}).get(
+                                         "fit_tempo", getattr(self, "fit_tempo", True))))
             os.replace(str(gp) + ".tmp", str(gp))
             mixed.unlink(missing_ok=True)
             self._log_line(f"  ✓ Audio embedded ({len(parts)} stem(s))")
@@ -2073,6 +2166,10 @@ class App(ctk.CTk):
 
     def _process_done(self, msg: str, errors=None):
         errors = list(errors or [])
+        finished = self._current_job
+        self._current_job = None
+        if finished is not None:
+            msg = "%s — %s" % (finished["name"], msg)
         self._process_btn.configure(state="normal", text="Process")
         color = "#f06060" if errors else GREEN
         self._log_line(f"\n{'✗' if errors else '✓'} {msg}")
@@ -2080,6 +2177,7 @@ class App(ctk.CTk):
             self._log_line(f"   • {e}")
         if not errors:
             self._status.configure(text=msg, text_color=color)
+            self._next_job()
             return
         # Saying only "2 errors" and hiding what they were is useless. Put the
         # first one in the status bar and keep the panel up with all of them.
@@ -2090,6 +2188,16 @@ class App(ctk.CTk):
                 self._overlay.show_errors(errors)
             except Exception:
                 pass
+        # A failure stops that song, not the queue.
+        self._next_job()
+
+    def _next_job(self):
+        if self._queue:
+            nxt = self._queue.pop(0)
+            self._refresh_queue()
+            self.after(600, lambda: self._start_job(nxt))
+        else:
+            self._refresh_queue()
 
 
 if __name__ == "__main__":
