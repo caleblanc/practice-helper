@@ -17,5 +17,9 @@ demucs>=4.1.0
 numpy>=1.24.0
 soundfile>=0.12.0
 
+# Reading sign-in cookies from Chrome, Brave, Edge or Safari (Firefox is read
+# directly). Small and pure Python; used only for its cookie extractor.
+yt-dlp>=2025.1.0
+
 # Optional — only needed for Apple Music downloads.
 # Install separately: pip install gamdl

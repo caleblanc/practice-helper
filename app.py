@@ -25,6 +25,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).parent))
 import songsterr as sapi
 import providers
+import browser_cookies
 import match
 import converter as conv
 import midi_to_gp
@@ -298,12 +299,17 @@ class SettingsDialog(ctk.CTkToplevel):
 
     # ── field helpers ─────────────────────────────────────────────────────────
 
+    _NO_BROWSER = "Don’t read from a browser"
+
     def _row(self, parent, label: str, key: str, value: str,
              kind: str = "text", help_text: str = ""):
         ctk.CTkLabel(parent, text=label, text_color=MUTED, anchor="w",
                      font=("", 12)).pack(fill="x", padx=4, pady=(10, 2))
         row = ctk.CTkFrame(parent, fg_color="transparent")
         row.pack(fill="x", padx=4)
+
+        if kind == "browser":
+            return self._browser_row(parent, row, key, value, help_text)
         entry = ctk.CTkEntry(row, height=32, show="\u2022" if kind == "secret" else "")
         entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
         entry.insert(0, value or "")
@@ -324,6 +330,57 @@ class SettingsDialog(ctk.CTkToplevel):
             ctk.CTkLabel(parent, text=help_text, text_color=MUTED, anchor="w",
                          font=("", 10), wraplength=470).pack(fill="x", padx=6, pady=(2, 0))
         return entry
+
+    def _browser_row(self, parent, row, key: str, value: str, help_text: str):
+        """A browser picker plus a Test button that reads the sign-in now."""
+        labels = [self._NO_BROWSER] + list(browser_cookies.BROWSERS.values())
+        ids = {v: k for k, v in browser_cookies.BROWSERS.items()}
+        menu = ctk.CTkOptionMenu(row, values=labels, height=32,
+                                 fg_color=SURFACE2, button_color=BORDER,
+                                 button_hover_color=SURFACE2)
+        menu.set(browser_cookies.BROWSERS.get(value, self._NO_BROWSER))
+        menu.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        class _Choice:
+            """Gives the menu the same .get() as an entry, returning the id."""
+            def get(self_inner):
+                return ids.get(menu.get(), "")
+        self._entries[key] = _Choice()
+
+        status = ctk.CTkLabel(parent, text="", anchor="w", font=("", 11),
+                              wraplength=470, justify="left")
+
+        def test():
+            browser = ids.get(menu.get(), "")
+            prov = providers.get(self._pending_pid())
+            if not browser:
+                status.configure(text="Pick a browser first.", text_color=MUTED)
+                return
+            status.configure(text=f"Reading {menu.get()}…", text_color=BLUE)
+
+            def work():
+                with tempfile.TemporaryDirectory(prefix="ph_ck_") as tmp:
+                    try:
+                        n = browser_cookies.export_cookies(
+                            browser, prov.cookie_domain, Path(tmp) / "cookies.txt",
+                            prov.cookie_required)
+                        msg, col = (f"✓ Signed in — found {n} "
+                                    f"{prov.cookie_domain} cookies.", GREEN)
+                    except browser_cookies.CookieError as e:
+                        msg, col = f"✗ {e}", "#f06060"
+                    except Exception as e:
+                        msg, col = f"✗ Could not read cookies: {e}", "#f06060"
+                self.after(0, lambda: status.configure(text=msg, text_color=col))
+            threading.Thread(target=work, daemon=True).start()
+
+        ctk.CTkButton(row, text="Test", width=72, height=32,
+                      fg_color=SURFACE2, hover_color=BORDER,
+                      command=test).pack(side="left")
+        status.pack(fill="x", padx=6, pady=(4, 0))
+        if help_text:
+            ctk.CTkLabel(parent, text=help_text, text_color=MUTED, anchor="w",
+                         font=("", 10), wraplength=470).pack(fill="x", padx=6, pady=(2, 0))
+        return menu
 
     def _heading(self, parent, text, colour=None):
         ctk.CTkLabel(parent, text=text, text_color=colour or MUTED, anchor="w",
@@ -427,7 +484,7 @@ class SettingsDialog(ctk.CTkToplevel):
         self._row(self._prov_box, "Download command", f"cmd:{prov.id}", current, "text",
                   "Leave blank to search only. {url} and {out} are filled in, along "
                   "with the fields above (e.g. {%s})."
-                  % (prov.fields[0].key if prov.fields else "url"))
+                  % (prov.cookie_key or (prov.fields[0].key if prov.fields else "url")))
 
     def _pending_pid(self) -> str:
         name = self._prov_seg.get()
@@ -1182,6 +1239,12 @@ class App(ctk.CTk):
         # Pre-provider configs kept the Apple cookies at the top level.
         if cfg.get("cookies_path") and not self.creds.get("apple_cookies"):
             self.creds["apple_cookies"] = cfg["cookies_path"]
+        # Saving Settings stores the download command even when it is just the
+        # default, which would pin the gamdl 2/3 syntax that gamdl 4 rejects.
+        if self.download_cmds.get("apple") == (
+                'gamdl --cookies-path "{apple_cookies}" --output-path "{out}" '
+                '--no-exceptions "{url}"'):
+            del self.download_cmds["apple"]
         self.output_path   = cfg.get("output_path",   DEFAULT_OUTPUT)
         self.stems_path    = cfg.get("stems_path",    DEFAULT_STEMS)
         self.notation_mode = cfg.get("notation_mode", "standard")
@@ -1350,7 +1413,9 @@ class App(ctk.CTk):
 
     # Which pip package supplies which command. Only tools the app actually
     # references are listed; anything else the user configures is their own.
-    TOOL_PACKAGES = {"gamdl": "gamdl"}
+    # gamdl 4 split decryption into the [widevine] extra; without it every
+    # download fails with "Widevine backend not installed".
+    TOOL_PACKAGES = {"gamdl": "gamdl[widevine]>=4"}
 
     def downloader_tool(self, prov=None):
         """The executable this provider's download command needs, if any."""
@@ -1819,6 +1884,23 @@ class App(ctk.CTk):
         tmp = Path(tempfile.mkdtemp(prefix="practice_helper_dl_"))
         subs = dict(self.creds)
         subs.update({"url": url, "out": self.output_path, "tmp": str(tmp)})
+
+        # A browser chosen in Settings replaces the cookies file: read a fresh
+        # sign-in now, into the private temp folder that is removed afterwards.
+        browser = (self.creds.get(prov.cookie_browser_key) or "").strip() \
+            if prov.cookie_browser_key else ""
+        if browser:
+            label = browser_cookies.BROWSERS.get(browser, browser)
+            self._log_line(f"  Reading {prov.name} sign-in from {label}…")
+            try:
+                ck = tmp / "cookies.txt"
+                browser_cookies.export_cookies(browser, prov.cookie_domain, ck,
+                                               prov.cookie_required)
+                subs[prov.cookie_key] = str(ck)
+            except Exception as e:
+                self._log_line(f"  ✗ {e}")
+                shutil.rmtree(str(tmp), ignore_errors=True)
+                return False
         try:
             cmd = [part.format(**subs) for part in shlex.split(template)]
         except KeyError as ke:
@@ -1835,8 +1917,11 @@ class App(ctk.CTk):
             shutil.rmtree(str(tmp), ignore_errors=True)
             return False
         try:
+            # No stdin: a downloader that stops to ask a question would
+            # otherwise hang the queue with nobody able to answer.
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True, bufsize=1)
+                                    stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, text=True, bufsize=1)
             for line in proc.stdout:
                 line = line.rstrip()
                 if not line:

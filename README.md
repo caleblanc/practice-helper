@@ -112,9 +112,17 @@ Everything is set up from there — no config file editing required.
 
 ## First-time setup per service
 
-**Apple Music** — export your `music.apple.com` cookies to a `cookies.txt`
-(any "Get cookies.txt" browser extension), point Settings at it, and make sure
-`gamdl` is installed.
+**Apple Music** — sign in at `music.apple.com` in your browser, then in
+Settings pick that browser under **Read cookies from browser** and press
+**Test**. The app reads a fresh sign-in each time it downloads, so nothing goes
+stale. Firefox works as-is; Chrome, Brave and Edge ask once for Keychain
+access; Safari needs Full Disk Access for the app. The app offers to install
+`gamdl` when you choose Apple Music.
+
+Prefer a file? Export your `music.apple.com` cookies to a `cookies.txt` with an
+extension such as "Get cookies.txt LOCALLY" (Chrome) or "cookies.txt"
+(Firefox) and point **Or use a cookies file** at it. Treat either like a
+password.
 
 **Spotify** — create a free app at
 [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) and

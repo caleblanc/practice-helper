@@ -37,7 +37,7 @@ class Field:
     """One thing the user has to supply before a provider works."""
     key: str                      # config key, namespaced per provider
     label: str                    # shown in the setup dialog
-    kind: str = "text"            # text | secret | file | dir
+    kind: str = "text"            # text | secret | file | dir | browser
     help: str = ""
 
 
@@ -58,13 +58,33 @@ class Provider:
     download_cmd: str = ""
     can_download: bool = False    # False => search only, bring your own audio
     note: str = ""
+    # Reading sign-in cookies straight from a browser instead of a file. When
+    # the user picks a browser (the `cookie_key + "_browser"` credential), a
+    # fresh cookies.txt for `cookie_domain` is written at download time and
+    # substituted for `cookie_key`. `cookie_required` names the cookies that
+    # show the browser is actually signed in.
+    cookie_key: str = ""
+    cookie_domain: str = ""
+    cookie_required: tuple = ()
+
+    @property
+    def cookie_browser_key(self) -> str:
+        return f"{self.cookie_key}_browser" if self.cookie_key else ""
 
     def search(self, query: str, creds: dict, limit: int = 20) -> list[dict]:
         raise NotImplementedError
 
     def missing(self, creds: dict) -> list[Field]:
-        """Credential fields that are still blank."""
-        return [f for f in self.fields if not (creds.get(f.key) or "").strip()]
+        """Credential fields that are still blank.
+
+        The cookies file and the browser to read cookies from are
+        alternatives, so either one being set satisfies both.
+        """
+        alt = {self.cookie_key, self.cookie_browser_key} - {""}
+        have_alt = any((creds.get(k) or "").strip() for k in alt)
+        return [f for f in self.fields
+                if not (creds.get(f.key) or "").strip()
+                and not (f.key in alt and have_alt)]
 
     def missing_for_search(self, creds: dict) -> list[Field]:
         """Only the fields searching cannot proceed without."""
@@ -323,12 +343,23 @@ def _add(p: Provider):
 _add(AppleMusic(
     id="apple", name="Apple Music",
     accent="#fc3c44", dim="#c02b32", tint="#3a1418",
-    fields=(Field("apple_cookies", "Cookies file", "file",
-                  "Exported from a browser signed in to music.apple.com"),),
+    fields=(Field("apple_cookies_browser", "Read cookies from browser", "browser",
+                  "Signed in to music.apple.com in this browser? The app reads a "
+                  "fresh copy of the sign-in each time it downloads, so there is "
+                  "no file to export or renew."),
+            Field("apple_cookies", "Or use a cookies file", "file",
+                  "A cookies.txt exported from a browser signed in to "
+                  "music.apple.com. Ignored while a browser is selected above.")),
     search_fields=(),          # the iTunes Search API is public
-    download_cmd='gamdl --cookies-path "{apple_cookies}" --output-path "{out}" '
-                 '--no-exceptions "{url}"',
+    # gamdl 4 syntax. --no-config keeps a ~/.gamdl/config.yml from overriding
+    # these or making gamdl stop to ask a question nobody can answer.
+    download_cmd='gamdl --no-config rip --auth-mode cookies '
+                 '--cookies-path "{apple_cookies}" --output-dir "{out}" '
+                 '--temp-path "{tmp}" "{url}"',
     can_download=True,
+    cookie_key="apple_cookies",
+    cookie_domain="music.apple.com",
+    cookie_required=("media-user-token",),
     note="Needs an Apple Music subscription and gamdl on your PATH."))
 
 _add(Spotify(
