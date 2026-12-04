@@ -98,17 +98,28 @@ class AppleMusic(Provider):
         r.raise_for_status()
         return r.json().get("results", [])
 
-    def _artist_catalogue(self, query, limit):
+    @staticmethod
+    def _words(text):
         import re as _re
-        words = [w for w in _re.split(r"\W+", query.lower()) if w]
+        return [w for w in _re.split(r"\W+", (text or "").lower()) if w]
+
+    def _artist_catalogue(self, query, limit):
+        words = self._words(query)
         if not words:
             return []
         # The whole query rarely names an artist -- "polaris masochist" matches
-        # none -- so fall back to progressively shorter leading phrases, which
-        # is how people type: artist first, then song.
-        artists = []
+        # none -- so shorter phrases are tried, longest first. People type the
+        # artist first ("polaris masochist") about as often as last ("concrete
+        # jungle bad omens"), so phrases are taken from both ends.
+        phrases, seen_p = [], set()
         for take in range(len(words), 0, -1):
-            phrase = " ".join(words[:take])
+            for ph in (words[:take], words[len(words) - take:]):
+                key = " ".join(ph)
+                if key not in seen_p:
+                    seen_p.add(key)
+                    phrases.append(key)
+
+        for phrase in phrases:
             try:
                 r = httpx.get("https://itunes.apple.com/search",
                               params={"term": phrase, "media": "music",
@@ -118,11 +129,17 @@ class AppleMusic(Provider):
                 artists = r.json().get("results", [])
             except Exception:
                 artists = []
-            if artists:
-                break
-        if not artists:
-            return []
+            if not artists:
+                continue
+            # A phrase can name an artist without naming the right one -- "concrete
+            # jungle" is a band too -- so keep going until some artist actually
+            # has a song matching the rest of the query.
+            found = self._songs_of(artists, words, limit)
+            if found:
+                return found
+        return []
 
+    def _songs_of(self, artists, words, limit):
         # Several artists share a name -- there are ten "Polaris" -- so all the
         # candidates are fetched at once rather than one after another, which
         # took five seconds.
@@ -132,7 +149,7 @@ class AppleMusic(Provider):
             aid = a.get("artistId")
             if not aid:
                 return []
-            name_words = {w for w in _re.split(r"\W+", (a.get("artistName") or "").lower()) if w}
+            name_words = set(self._words(a.get("artistName")))
             # Whatever the user typed that is not the artist's name is the song.
             rest = [w for w in words if w not in name_words]
             try:
@@ -166,13 +183,24 @@ class AppleMusic(Provider):
                         return out
         return out
 
+    def _matches(self, t, words):
+        """Every word typed appears in the track's title or artist."""
+        have = set(self._words(t.get("trackName"))) | set(self._words(t.get("artistName")))
+        return all(w in have for w in words)
+
     def search(self, query, creds, limit=20):
         results = self._term_search(query, limit)
-        if len(results) < 3:
+        words = self._words(query)
+        # A full page of results is no sign the song is among them: "concrete
+        # jungle bad omens" returns twenty other Bad Omens tracks and never
+        # "CONCRETE JUNGLE". What matters is whether any result carries every
+        # word typed, so the catalogue is consulted whenever none does.
+        if not any(self._matches(t, words) for t in results):
             have = {(t.get("artistName"), t.get("trackName")) for t in results}
-            for t in self._artist_catalogue(query, limit - len(results)):
-                if (t.get("artistName"), t.get("trackName")) not in have:
-                    results.append(t)
+            extra = [t for t in self._artist_catalogue(query, limit)
+                     if (t.get("artistName"), t.get("trackName")) not in have]
+            # The catalogue hits are what was asked for, so they lead.
+            results = (extra + results)[:limit]
         return [_norm(self.id, t.get("trackName"), t.get("artistName"),
                       t.get("collectionName"), t.get("trackViewUrl"))
                 for t in results]
