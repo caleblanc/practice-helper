@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Apple Music
+
+- Settings can read the Apple Music sign-in straight from Firefox, Chrome,
+  Brave, Edge or Safari instead of an exported `cookies.txt`. A fresh copy is
+  read at each download into a private temporary folder, so there is nothing
+  to export or renew while the browser stays signed in. A Test button checks
+  the sign-in on the spot.
+- Firefox is read directly, including its write-ahead log: a running Firefox
+  keeps recent sign-ins there, and readers that copy only `cookies.sqlite` miss
+  them. Every profile is checked and the signed-in one wins, rather than
+  whichever profile happens to be listed first.
+- Downloads work with gamdl 4, which is what a fresh install gets. Its
+  commands moved under `rip`, `--output-path` became `--output-dir`, and
+  decryption became the `gamdl[widevine]` extra; without these every Apple
+  Music download failed. The app now installs `gamdl[widevine]>=4`, runs it
+  with `--no-config` and no stdin so it can never stop to ask a question, and
+  drops a saved copy of the old default command.
+
 ## 0.03
 
 ### Browser
