@@ -45,7 +45,7 @@ The interface takes on the brand colour of whichever service is selected.
 
 ## Requirements
 
-- Python 3.11+
+- Python 3.11 to 3.14 (3.13 recommended)
 - Guitar Pro 8 (to open the scores)
 - **ffmpeg** on your `PATH` — required on Windows and Linux, optional on macOS
 - Optional: `gamdl` for Apple Music downloads, and an Apple Music subscription
@@ -69,7 +69,7 @@ They are zipped rather than offered as bare files because GitHub strips the
 executable bit from release assets, which would leave `install.command`
 opening in TextEdit instead of running.
 
-The installer needs [Python 3.11+](https://www.python.org/downloads/) already
+The installer needs [Python 3.11 to 3.14](https://www.python.org/downloads/) already
 present (on Windows, tick **Add python.exe to PATH** when installing it). It
 will tell you if it is missing rather than failing halfway through.
 

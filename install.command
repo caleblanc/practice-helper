@@ -13,48 +13,96 @@
 set -u
 REPO="https://github.com/caleblanc/practice-helper"
 APP_NAME="Practice Helper"
-MIN_MINOR=11          # we need Python 3.11+
+# Python versions the dependencies support, best first. Newest is not best: the
+# stem separator needs sphn, whose ready-made builds lag behind new Python
+# releases, and without one pip tries to compile it and fails.
+PY_VERSIONS="3.13 3.12 3.14 3.11"
+SRC=""
+BACKUP=""             # the previous install, while a new one is being built
 
 say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
 info() { printf '  %s\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 err()  { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; }
 
+# Put the previous install back if this run replaced it and did not finish.
+restore() {
+    [ -n "$BACKUP" ] && [ -d "$BACKUP" ] || return 0
+    cd "$HOME" || return 0
+    rm -rf "$SRC"
+    mv "$BACKUP" "$SRC" && info "Your previous install was put back."
+    BACKUP=""
+}
+
 die() {
     err "$*"
-    printf '\nInstallation stopped. Nothing was changed.\n'
+    printf '\nInstallation stopped.\n'
+    restore
     printf 'Press Return to close this window.\n'
     read -r _
     exit 1
 }
+trap 'restore; exit 1' INT TERM HUP
 
 cd "$(dirname "$0")" || die "Could not find my own folder."
 
 say "Practice Helper installer"
 
 # ── 1. Locate a suitable Python ───────────────────────────────────────────────
-# Checked in preference order; the Homebrew and python.org paths are listed
-# explicitly because a GUI double-click gets a minimal PATH.
-PY=""
-for cand in python3 \
-            /opt/homebrew/bin/python3 /usr/local/bin/python3 \
-            /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
-            /usr/bin/python3; do
-    p="$(command -v "$cand" 2>/dev/null || true)"
-    [ -z "$p" ] && [ -x "$cand" ] && p="$cand"
-    [ -z "$p" ] && continue
-    minor="$("$p" -c 'import sys; print(sys.version_info[1])' 2>/dev/null || echo 0)"
-    major="$("$p" -c 'import sys; print(sys.version_info[0])' 2>/dev/null || echo 0)"
-    if [ "$major" = "3" ] && [ "$minor" -ge "$MIN_MINOR" ] 2>/dev/null; then
-        PY="$p"
-        break
-    fi
-done
+# True if $1 is a supported version with the parts we need. tkinter draws the
+# window, and Homebrew ships it separately. pyexpat and ensurepip are needed to
+# build the environment, and are what breaks in a damaged Python.
+usable_python() {
+    "$1" - "$PY_VERSIONS" >/dev/null 2>&1 <<'PYCHECK'
+import sys
+if "%d.%d" % sys.version_info[:2] not in sys.argv[1].split():
+    sys.exit(1)
+import ensurepip, pyexpat, ssl, tkinter
+PYCHECK
+}
 
+# Specific versions are looked for before plain python3, which is whatever was
+# installed last. Folders are listed explicitly because a GUI double-click gets
+# a minimal PATH.
+find_python() {
+    local v p
+    for v in $PY_VERSIONS; do
+        for p in "$(command -v "python$v" 2>/dev/null)" \
+                 "/opt/homebrew/opt/python@$v/bin/python$v" \
+                 "/usr/local/opt/python@$v/bin/python$v" \
+                 "/Library/Frameworks/Python.framework/Versions/$v/bin/python$v" \
+                 "$HOME/.local/bin/python$v"; do
+            [ -n "$p" ] && [ -x "$p" ] && usable_python "$p" && { PY="$p"; return 0; }
+        done
+    done
+    for p in "$(command -v python3 2>/dev/null)" /opt/homebrew/bin/python3 \
+             /usr/local/bin/python3 /usr/bin/python3; do
+        [ -n "$p" ] && [ -x "$p" ] && usable_python "$p" && { PY="$p"; return 0; }
+    done
+    return 1
+}
+
+PY=""
+if ! find_python; then
+    BREW="$(command -v brew 2>/dev/null)"
+    for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+        [ -z "$BREW" ] && [ -x "$b" ] && BREW="$b"
+    done
+    if [ -n "$BREW" ]; then
+        info "No compatible Python was found (3.11 to 3.14, with tkinter)."
+        info "Homebrew can add Python 3.13 beside the version you have."
+        read -r -p "  Install it now? [Y/n] " reply
+        case "$reply" in
+            [Nn]*) ;;
+            *) "$BREW" install python@3.13 python-tk@3.13
+               find_python || err "Homebrew's Python 3.13 does not work on this Mac." ;;
+        esac
+    fi
+fi
 if [ -z "$PY" ]; then
-    die "Python 3.$MIN_MINOR or newer is required.
-    Install it from https://www.python.org/downloads/ (or 'brew install python')
-    and then run this installer again."
+    die "Python 3.11 to 3.14 is required, and 3.13 is recommended.
+    Install 3.13 or 3.14 from https://www.python.org/downloads/macos/
+    and then run this installer again. It can sit beside a newer Python."
 fi
 ok "Using $("$PY" --version 2>&1) at $PY"
 
@@ -64,18 +112,34 @@ ok "Using $("$PY" --version 2>&1) at $PY"
 if [ ! -f "app.py" ]; then
     say "Downloading Practice Helper"
     SRC="$HOME/Applications/Practice Helper (source)"
+    # Download beside the current install first, so a failed download costs
+    # nothing, then keep the old copy until the new one is ready to run.
+    NEW="$SRC.new"
+    OLD="$SRC.old"
+    mkdir -p "$(dirname "$SRC")"
+    rm -rf "$NEW"
     if command -v git >/dev/null 2>&1; then
-        rm -rf "$SRC"
-        mkdir -p "$(dirname "$SRC")"
-        git clone --depth 1 -q "$REPO" "$SRC" || die "Download failed. Check your internet connection."
+        git clone --depth 1 -q "$REPO" "$NEW" || die "Download failed. Check your internet connection."
     else
         TMPZ="$(mktemp -d)"
         curl -fsSL "$REPO/archive/refs/heads/main.zip" -o "$TMPZ/src.zip" \
             || die "Download failed. Check your internet connection."
         /usr/bin/unzip -q "$TMPZ/src.zip" -d "$TMPZ" || die "Could not unpack the download."
-        rm -rf "$SRC"; mkdir -p "$(dirname "$SRC")"
-        mv "$TMPZ"/practice-helper-* "$SRC"
+        mv "$TMPZ"/practice-helper-* "$NEW" || die "Could not unpack the download."
         rm -rf "$TMPZ"
+    fi
+    # An .old left by an interrupted run is the last working install, so it
+    # wins over the unfinished copy in its place.
+    if [ -d "$OLD" ]; then
+        rm -rf "$SRC"
+    elif [ -d "$SRC" ]; then
+        mv "$SRC" "$OLD" || die "Could not move the previous install aside."
+    fi
+    [ -d "$OLD" ] && BACKUP="$OLD"
+    mv "$NEW" "$SRC" || die "Could not move the download into place."
+    # Settings live beside the app.
+    if [ -n "$BACKUP" ] && [ -f "$BACKUP/config.json" ]; then
+        cp -p "$BACKUP/config.json" "$SRC/config.json" && ok "Kept your settings"
     fi
     cd "$SRC" || die "Could not enter $SRC"
     ok "Downloaded to $SRC"
@@ -85,6 +149,10 @@ APP_SRC="$(pwd)"
 # ── 3. Build the virtual environment ──────────────────────────────────────────
 say "Setting up Python environment"
 info "This installs PyTorch and can take several minutes on a first run."
+# An environment left by an unsupported Python would fail the same way again.
+if [ -e ".venv" ] && ! usable_python ".venv/bin/python"; then
+    rm -rf .venv
+fi
 if [ ! -x ".venv/bin/python" ]; then
     "$PY" -m venv .venv || die "Could not create the virtual environment."
 fi
@@ -96,6 +164,8 @@ if ! ./.venv/bin/python -m pip install -r requirements.txt; then
     die "Dependency installation failed. The messages above say why."
 fi
 ok "Dependencies installed"
+[ -n "$BACKUP" ] && rm -rf "$BACKUP"
+BACKUP=""
 
 # ── 4. Optional extra ─────────────────────────────────────────────────────────
 # Downloader tools are no longer installed here. Which one you need depends on

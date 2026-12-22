@@ -20,6 +20,17 @@
   with `--no-config` and no stdin so it can never stop to ask a question, and
   drops a saved copy of the old default command.
 
+### Installer
+
+- Picks a Python the dependencies support (3.11 to 3.14, 3.13 first) instead of
+  the newest one installed. Python 3.15 has no ready-made `sphn`, which the stem
+  separator needs, so installing with it failed. On macOS it offers to add 3.13
+  through Homebrew when nothing suitable is found.
+- An environment left behind by an unsupported Python is rebuilt.
+- On macOS, reinstalling keeps your settings, and a failed install puts the
+  previous one back. It used to delete it first and then say nothing changed.
+- On Windows, the closing steps no longer run twice.
+
 ## 0.03
 
 ### Browser

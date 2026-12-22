@@ -57,6 +57,13 @@ REM ============================ subroutines ==================================
 
 :find_python
 set "PY="
+REM Specific versions first, 3.13 being the best tested. Plain "py -3" is the
+REM newest one installed, which can be too new for the stem separator: sphn has
+REM no ready-made build for it, and compiling one fails.
+call :try_python "py -3.13"
+call :try_python "py -3.12"
+call :try_python "py -3.14"
+call :try_python "py -3.11"
 call :try_python "py -3"
 call :try_python "python"
 call :try_python "python3"
@@ -66,7 +73,7 @@ exit /b 0
 
 :try_python
 if defined PY exit /b 0
-%~1 -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)" >nul 2>&1
+%~1 -c "import sys; sys.exit(0 if (3,11) <= sys.version_info[:2] <= (3,14) else 1)" >nul 2>&1
 if not errorlevel 1 set "PY=%~1"
 exit /b 0
 
@@ -94,79 +101,12 @@ exit /b 0
 echo.
 echo  Setting up Python environment
 echo  (this installs PyTorch and can take several minutes the first time)
-if exist ".venv\Scripts\python.exe" goto :env_ok
-%PY% -m venv .venv
-if errorlevel 1 exit /b 1
-:env_ok
-echo  [OK] Environment ready
-exit /b 0
-
-:install_deps
-echo.
-echo  Installing dependencies...
-".venv\Scripts\python.exe" -m pip install --upgrade pip -q
-".venv\Scripts\python.exe" -m pip install -r requirements.txt
-if errorlevel 1 exit /b 1
-echo  [OK] Dependencies installed
-exit /b 0
-
-:check_ffmpeg
-call :make_shortcuts
-
-echo.
-echo  Done.
-echo  Launch "%APPNAME%" from your Desktop or Start Menu.
-echo  On first launch it will offer to set up a streaming service.
-echo.
-set /p "OPENIT=Open it now? [Y/n] "
-if /i not "!OPENIT!"=="n" start "" "!PYW!" "%APPSRC%\app.py"
-echo.
-pause
-exit /b 0
-
-
-REM ============================ subroutines ==================================
-
-:find_python
-set "PY="
-call :try_python "py -3"
-call :try_python "python"
-call :try_python "python3"
-if not defined PY exit /b 1
-for /f "delims=" %%V in ('%PY% --version 2^>^&1') do echo  [OK] Using %%V
-exit /b 0
-
-:try_python
-if defined PY exit /b 0
-%~1 -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)" >nul 2>&1
-if not errorlevel 1 set "PY=%~1"
-exit /b 0
-
-:fetch_source
-echo.
-echo  Downloading Practice Helper...
-set "SRC=%LOCALAPPDATA%\Practice Helper"
-where git >nul 2>&1
-if not errorlevel 1 goto :fetch_git
-powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr '%REPO%/archive/refs/heads/main.zip' -OutFile $env:TEMP\ph.zip; Expand-Archive $env:TEMP\ph.zip $env:TEMP\phstage -Force; $i=(gci $env:TEMP\phstage -Directory)[0].FullName; if(Test-Path '%SRC%'){ri '%SRC%' -Recurse -Force}; mi $i '%SRC%'"
-if errorlevel 1 exit /b 1
-goto :fetch_done
-
-:fetch_git
-if exist "%SRC%" rmdir /s /q "%SRC%"
-git clone --depth 1 -q "%REPO%" "%SRC%"
-if errorlevel 1 exit /b 1
-
-:fetch_done
-cd /d "%SRC%"
-echo  [OK] Downloaded to %SRC%
-exit /b 0
-
-:make_env
-echo.
-echo  Setting up Python environment
-echo  (this installs PyTorch and can take several minutes the first time)
-if exist ".venv\Scripts\python.exe" goto :env_ok
+if not exist ".venv\Scripts\python.exe" goto :env_new
+REM An environment left by an unsupported Python would fail the same way again.
+".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if (3,11) <= sys.version_info[:2] <= (3,14) else 1)" >nul 2>&1
+if not errorlevel 1 goto :env_ok
+rmdir /s /q ".venv"
+:env_new
 %PY% -m venv .venv
 if errorlevel 1 exit /b 1
 :env_ok
@@ -206,9 +146,9 @@ exit /b 0
 REM ============================== failures ===================================
 
 :no_python
-echo  [X] Python 3.11 or newer is required but was not found.
+echo  [X] Python 3.11 to 3.14 is required but was not found. 3.13 is recommended.
 echo.
-echo      Install it from https://www.python.org/downloads/
+echo      Install 3.13 or 3.14 from https://www.python.org/downloads/windows/
 echo      IMPORTANT: tick "Add python.exe to PATH" in the installer.
 echo      Then run this file again.
 echo.
