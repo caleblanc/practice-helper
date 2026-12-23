@@ -22,4 +22,4 @@ soundfile>=0.12.0
 yt-dlp>=2025.1.0
 
 # Optional — only needed for Apple Music downloads.
-# Install separately: pip install gamdl
+# The app installs it: pip install "gamdl[widevine]>=4,<5"

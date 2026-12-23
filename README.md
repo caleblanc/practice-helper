@@ -48,7 +48,7 @@ The interface takes on the brand colour of whichever service is selected.
 - Python 3.11 to 3.14 (3.13 recommended)
 - Guitar Pro 8 (to open the scores)
 - **ffmpeg** on your `PATH` — required on Windows and Linux, optional on macOS
-- Optional: `gamdl` for Apple Music downloads, and an Apple Music subscription
+- Optional: `gamdl` 4 (not 5) for Apple Music downloads, and an Apple Music subscription
 
 ## Install
 

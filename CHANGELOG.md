@@ -13,12 +13,16 @@
   keeps recent sign-ins there, and readers that copy only `cookies.sqlite` miss
   them. Every profile is checked and the signed-in one wins, rather than
   whichever profile happens to be listed first.
-- Downloads work with gamdl 4, which is what a fresh install gets. Its
+- Downloads work with gamdl 4. Its
   commands moved under `rip`, `--output-path` became `--output-dir`, and
   decryption became the `gamdl[widevine]` extra; without these every Apple
-  Music download failed. The app now installs `gamdl[widevine]>=4`, runs it
+  Music download failed. The app now installs `gamdl[widevine]>=4,<5`, runs it
   with `--no-config` and no stdin so it can never stop to ask a question, and
   drops a saved copy of the old default command.
+
+- gamdl is held at version 4. Version 5 removed cookie sign-in and the options
+  this app uses, so every download failed with it. An installed gamdl 5 is
+  detected, and the app offers to replace it at launch.
 
 ### Errors
 
