@@ -611,33 +611,35 @@ class ProgressOverlay(ctk.CTkToplevel):
         self.panel.pack(fill="both", expand=True)
         app.bind("<Configure>", self._follow, add="+")
 
-    def _place(self, rows=4):
+    def _place(self):
         try:
-            h = 52 + 20 * max(1, rows)
+            # Measured rather than guessed from a row count, so long messages
+            # that wrap are not cut off.
+            self.update_idletasks()
+            h = self.panel.winfo_reqheight()
             w = max(320, self.app.winfo_width() - 24)
             x = self.app.winfo_rootx() + 12
-            y = self.app.winfo_rooty() + self.app.winfo_height() - h - 12
+            # Sits above the bottom bar, which holds the status and Process.
+            bar = getattr(self.app, "_bottom_bar", None)
+            below = bar.winfo_height() if bar is not None else 0
+            y = self.app.winfo_rooty() + self.app.winfo_height() - below - h - 12
             self.geometry("%dx%d+%d+%d" % (w, h, x, y))
         except Exception:
             pass
 
     def show_errors(self, errors: list):
         """Keep the panel up after a failed run, listing what actually broke."""
-        self.panel.show_stages([])
         self.panel.set_error_list(errors)
-        self._place(rows=min(len(errors), 6) + 1)
+        self._place()
         self.deiconify()
         self.lift()
 
     def _follow(self, _e=None):
         if self.winfo_viewable():
-            self._place(self._rows)
+            self._place()
 
-    _rows = 4
-
-    def show(self, rows):
-        self._rows = rows
-        self._place(rows)
+    def show(self):
+        self._place()
         self.deiconify()
         self.lift()
 
@@ -686,8 +688,10 @@ class LogPanel(ctk.CTkFrame):
                 self._rows[key].pack(fill="x", pady=2)
 
     def set_error_list(self, errors: list):
-        for w in self._bar_host.winfo_children():
-            w.pack_forget()
+        # The host has to go too: Tk keeps a frame at its old height once its
+        # last child is unpacked, which pushed the errors out of the window.
+        self._bar_host.pack_forget()
+        self._line.configure(text="")
         if not hasattr(self, "_err_host"):
             self._err_host = ctk.CTkFrame(self, fg_color="transparent")
         for w in self._err_host.winfo_children():
@@ -706,6 +710,7 @@ class LogPanel(ctk.CTkFrame):
     def clear_errors(self):
         if hasattr(self, "_err_host"):
             self._err_host.pack_forget()
+        self._bar_host.pack(fill="x", padx=10, pady=(10, 4), before=self._line)
 
     def set_stage(self, key: str, fraction: float):
         if key not in self._bars:
@@ -715,6 +720,7 @@ class LogPanel(ctk.CTkFrame):
         self._pcts[key].configure(text="" if fraction == 0 else f"{int(fraction*100)}%")
 
     def reset_stages(self):
+        self.clear_errors()
         for k in self._bars:
             self._bars[k].set(0)
             self._pcts[k].configure(text="")
@@ -1840,7 +1846,8 @@ class App(ctk.CTk):
                         else:
                             self._log_line("  ✓ Download complete (file path not detected)")
                     else:
-                        errors.append(f"Download failed for {label}")
+                        why = f": {self._dl_reason}" if self._dl_reason else ""
+                        errors.append(f"Download failed for {label}{why}")
 
             if need_orig and downloaded:
                 song_dir.mkdir(parents=True, exist_ok=True)
@@ -1875,11 +1882,21 @@ class App(ctk.CTk):
         {out}, {tmp} and the provider's own credential keys and gets out of the
         way. A provider with no command configured simply reports that.
         """
+        self._dl_reason = ""
+
+        def fail(why):
+            """Log a failure and keep it for the error list."""
+            self._dl_reason = why
+            self._log_line(f"  ✗ {why}")
+            return False
+
         prov = self.provider()
         template = (self.download_cmds.get(prov.id) or prov.download_cmd or "").strip()
         if not template:
-            self._log_line(f"  ✗ No download command configured for {prov.name}.")
-            return False
+            return fail(f"No download command configured for {prov.name}.")
+        if prov.cookie_key and "{%s}" % prov.cookie_key in template and prov.missing(self.creds):
+            return fail(f"No {prov.name} sign-in is set. Open Settings and choose "
+                        f"the browser you use for {prov.cookie_domain}.")
 
         tmp = Path(tempfile.mkdtemp(prefix="practice_helper_dl_"))
         subs = dict(self.creds)
@@ -1898,30 +1915,31 @@ class App(ctk.CTk):
                                                prov.cookie_required)
                 subs[prov.cookie_key] = str(ck)
             except Exception as e:
-                self._log_line(f"  ✗ {e}")
                 shutil.rmtree(str(tmp), ignore_errors=True)
-                return False
+                return fail(str(e))
         try:
             cmd = [part.format(**subs) for part in shlex.split(template)]
         except KeyError as ke:
-            self._log_line(f"  ✗ Download command refers to unknown field {ke}.")
             shutil.rmtree(str(tmp), ignore_errors=True)
-            return False
+            return fail(f"Download command refers to unknown field {ke}.")
         # Resolve the executable the same way as every other helper tool, so a
         # bare "gamdl" works whether it is on PATH or inside a venv.
         resolved = find_tool(Path(cmd[0]).stem, self.tools_path)
         if resolved:
             cmd[0] = resolved
         elif not Path(cmd[0]).is_file():
-            self._log_line(f"  ✗ '{cmd[0]}' not found — is it installed and on your PATH?")
             shutil.rmtree(str(tmp), ignore_errors=True)
-            return False
+            return fail(f"{cmd[0]} is not installed. Open Settings and press Save "
+                        f"to install it.")
         try:
             # No stdin: a downloader that stops to ask a question would
             # otherwise hang the queue with nobody able to answer.
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, text=True, bufsize=1)
+                                    stdin=subprocess.DEVNULL, text=True, bufsize=1,
+                                    # Keep each message on one line.
+                                    env={**os.environ, "COLUMNS": "400"})
+            last = marked = ""
             for line in proc.stdout:
                 line = line.rstrip()
                 if not line:
@@ -1931,12 +1949,16 @@ class App(ctk.CTk):
                     self._progress("stems", int(m.group(1)) / 100.0)
                 else:
                     self._log_line(f"  {line}")
+                    last = line.strip()
+                    if last.startswith("✗") or "error:" in last.lower():
+                        marked = marked or last.lstrip("✗ ")
             proc.wait()
             self._progress("stems", 1.0)
+            if proc.returncode != 0:
+                self._dl_reason = (marked or last)[:240]
             return proc.returncode == 0
         except Exception as e:
-            self._log_line(f"  Error: {e}")
-            return False
+            return fail(str(e))
         finally:
             shutil.rmtree(str(tmp), ignore_errors=True)
 
@@ -2245,7 +2267,7 @@ class App(ctk.CTk):
         self._log.reset_stages()
         self._log.show_stages(stages)
         if self._overlay is not None:
-            self._overlay.show(len(stages))
+            self._overlay.show()
         else:
             self._log.pack(fill="x", padx=12, pady=(0, 12))
 
@@ -2264,9 +2286,10 @@ class App(ctk.CTk):
             self._status.configure(text=msg, text_color=color)
             self._next_job()
             return
-        # Saying only "2 errors" and hiding what they were is useless. Put the
-        # first one in the status bar and keep the panel up with all of them.
-        self._status.configure(text=f"{msg}  {errors[0]}", text_color=color)
+        # Saying only "2 errors" and hiding what they were is useless. Keep the
+        # panel up with all of them; the status bar has no room for the reasons.
+        self._status.configure(text=msg if self._overlay is not None
+                               else f"{msg}  {errors[0]}", text_color=color)
         self._last_errors = errors
         if self._overlay is not None:
             try:

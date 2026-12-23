@@ -20,6 +20,13 @@
   with `--no-config` and no stdin so it can never stop to ask a question, and
   drops a saved copy of the old default command.
 
+### Errors
+
+- A failed download now says why, such as a missing sign-in or the message from
+  the download tool, instead of only "Download failed".
+- The error panel shows its messages again. They were drawn below its edge, so
+  it came up blank. It also no longer covers the status line and Process button.
+
 ### Installer
 
 - Picks a Python the dependencies support (3.11 to 3.14, 3.13 first) instead of
