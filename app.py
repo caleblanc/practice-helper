@@ -4,6 +4,7 @@
 __version__ = "0.03"
 
 import json
+import importlib.metadata
 import os
 import platform
 import re
@@ -1368,6 +1369,10 @@ class App(ctk.CTk):
         self._retheme()
         if self._first_run:
             self.after(400, self._welcome)
+        elif not self.provider().missing(self.creds):
+            # A reinstall keeps the settings but not the downloader. Skipped
+            # until a sign-in is set, so tab-only users are not asked each time.
+            self.after(400, self.offer_downloader_install)
 
     def _welcome(self):
         """First launch: nothing is configured yet, so say so and offer Settings."""
@@ -1420,8 +1425,31 @@ class App(ctk.CTk):
     # Which pip package supplies which command. Only tools the app actually
     # references are listed; anything else the user configures is their own.
     # gamdl 4 split decryption into the [widevine] extra; without it every
-    # download fails with "Widevine backend not installed".
-    TOOL_PACKAGES = {"gamdl": "gamdl[widevine]>=4"}
+    # download fails with "Widevine backend not installed". gamdl 5 dropped
+    # cookie sign-in and the options the default command uses, so it is held
+    # at 4 until the app is changed to match.
+    TOOL_PACKAGES = {"gamdl": "gamdl[widevine]>=4,<5"}
+    TOOL_MAJOR = {"gamdl": 4}
+
+    def wrong_tool_version(self, tool: str, prov=None) -> str:
+        """The installed version of `tool` if the default command can't use it.
+
+        Only looks at this app's own environment, and only when the command is
+        the default: someone who wrote their own knows which version it is for.
+        """
+        prov = prov or self.provider()
+        custom = (self.download_cmds.get(prov.id) or "").strip()
+        if tool not in self.TOOL_MAJOR or (custom and custom != prov.download_cmd):
+            return ""
+        found = find_tool(tool, self.tools_path)
+        if not found or Path(sys.prefix) not in Path(found).parents:
+            return ""
+        try:
+            version = importlib.metadata.version(tool)
+            major = int(version.split(".")[0])
+        except (importlib.metadata.PackageNotFoundError, ValueError):
+            return ""
+        return "" if major == self.TOOL_MAJOR[tool] else version
 
     def downloader_tool(self, prov=None):
         """The executable this provider's download command needs, if any."""
@@ -1435,9 +1463,10 @@ class App(ctk.CTk):
             return None
 
     def missing_downloader(self, prov=None):
-        """Name of the required tool if it is not installed, else None."""
+        """Name of the required tool if it is absent or unusable, else None."""
         tool = self.downloader_tool(prov)
-        if not tool or find_tool(tool, self.tools_path):
+        if not tool or (find_tool(tool, self.tools_path)
+                        and not self.wrong_tool_version(tool, prov)):
             return None
         return tool
 
@@ -1471,7 +1500,13 @@ class App(ctk.CTk):
         dlg.grab_set()
         ctk.CTkLabel(dlg, text=f"{prov.name} needs {tool}",
                      font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(24, 8))
-        if package:
+        wrong = self.wrong_tool_version(tool, prov)
+        if wrong:
+            body = (f"This app works with {tool} {self.TOOL_MAJOR[tool]}, and "
+                    f"version {wrong} is installed, so downloads will fail.\n\n"
+                    f"Replace it now, in this app's own environment? Nothing "
+                    f"else on your system is changed.")
+        elif package:
             body = (f"Downloading audio from {prov.name} uses {tool}, which is not "
                     f"installed yet.\n\nInstall it now with pip, into this app's own "
                     f"environment? Nothing else on your system is changed.")
@@ -1896,7 +1931,7 @@ class App(ctk.CTk):
             return fail(f"No download command configured for {prov.name}.")
         if prov.cookie_key and "{%s}" % prov.cookie_key in template and prov.missing(self.creds):
             return fail(f"No {prov.name} sign-in is set. Open Settings and choose "
-                        f"the browser you use for {prov.cookie_domain}.")
+                        f"the browser you use for {prov.cookie_domain}, or a cookies file.")
 
         tmp = Path(tempfile.mkdtemp(prefix="practice_helper_dl_"))
         subs = dict(self.creds)
@@ -1922,6 +1957,12 @@ class App(ctk.CTk):
         except KeyError as ke:
             shutil.rmtree(str(tmp), ignore_errors=True)
             return fail(f"Download command refers to unknown field {ke}.")
+        wrong = self.wrong_tool_version(Path(cmd[0]).stem, prov)
+        if wrong:
+            shutil.rmtree(str(tmp), ignore_errors=True)
+            return fail(f"{cmd[0]} {wrong} is installed, but this app needs version "
+                        f"{self.TOOL_MAJOR[Path(cmd[0]).stem]}. Quit and reopen "
+                        f"Practice Helper to replace it.")
         # Resolve the executable the same way as every other helper tool, so a
         # bare "gamdl" works whether it is on PATH or inside a venv.
         resolved = find_tool(Path(cmd[0]).stem, self.tools_path)
@@ -1929,7 +1970,7 @@ class App(ctk.CTk):
             cmd[0] = resolved
         elif not Path(cmd[0]).is_file():
             shutil.rmtree(str(tmp), ignore_errors=True)
-            return fail(f"{cmd[0]} is not installed. Open Settings and press Save "
+            return fail(f"{cmd[0]} is not installed. Quit and reopen Practice Helper "
                         f"to install it.")
         try:
             # No stdin: a downloader that stops to ask a question would
