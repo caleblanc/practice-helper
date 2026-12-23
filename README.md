@@ -119,6 +119,10 @@ stale. Firefox works as-is; Chrome, Brave and Edge ask once for Keychain
 access; Safari needs Full Disk Access for the app. The app offers to install
 `gamdl` when you choose Apple Music.
 
+On macOS 27, the system stops other apps reading Firefox's and Chrome's data
+without asking. If Test reports that, use a cookies file. Allowing Practice
+Helper in Privacy & Security has no effect, because macOS sees the app as Python.
+
 Prefer a file? Export your `music.apple.com` cookies to a `cookies.txt` with an
 extension such as "Get cookies.txt LOCALLY" (Chrome) or "cookies.txt"
 (Firefox) and point **Or use a cookies file** at it. Treat either like a

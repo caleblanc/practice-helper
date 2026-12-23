@@ -27,6 +27,9 @@
 - The error panel shows its messages again. They were drawn below its edge, so
   it came up blank. It also no longer covers the status line and Process button.
 
+- On macOS 27, which blocks apps from Firefox's and Chrome's folders, the Test
+  button says so instead of "No Firefox profile was found".
+
 ### Installer
 
 - Picks a Python the dependencies support (3.11 to 3.14, 3.13 first) instead of

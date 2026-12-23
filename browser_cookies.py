@@ -56,6 +56,45 @@ def _applies(host: str, domain: str) -> bool:
             or host.endswith("." + domain))
 
 
+# ── macOS protection ──────────────────────────────────────────────────────────
+# macOS 27 stops other apps reading some browsers' folders, Firefox's and
+# Chrome's among them, and does it without asking. glob() and is_dir() hide the
+# refusal, so an installed, signed-in browser looks as if it were not there.
+
+_MAC_FOLDERS = {
+    "firefox": "Firefox",
+    "chrome":  "Google/Chrome",
+    "brave":   "BraveSoftware/Brave-Browser",
+    "edge":    "Microsoft Edge",
+}
+
+
+def _mac_blocked(browser: str) -> bool:
+    """Is `browser`'s data folder there, but refused to us?"""
+    if sys.platform != "darwin" or browser not in _MAC_FOLDERS:
+        return False
+    base = Path.home() / "Library" / "Application Support" / _MAC_FOLDERS[browser]
+    for folder in (base, base / "Profiles"):
+        try:
+            with os.scandir(folder) as it:
+                next(it, None)
+        except PermissionError:
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def _blocked_message(browser: str) -> str:
+    # No permission is suggested: macOS attributes the app to the Python that
+    # runs it, so allowing "Practice Helper" does nothing, and allowing Python
+    # would open the same data to anything else that Python runs.
+    label = BROWSERS.get(browser, browser)
+    return (f"macOS is blocking access to {label}'s data. Use a cookies file "
+            f"instead: in Settings, set the browser menu to “Don’t read from a "
+            f"browser” and choose the file under it.")
+
+
 # ── Firefox ───────────────────────────────────────────────────────────────────
 
 def _firefox_roots() -> list[Path]:
@@ -123,12 +162,21 @@ def _firefox_rows(profile: Path, domain: str) -> list[tuple]:
 
 
 def _from_firefox(domain: str, required: tuple) -> list[tuple]:
+    # Checked first: depending on which folder is refused, the search below
+    # either finds nothing or raises.
+    if _mac_blocked("firefox"):
+        raise CookieError(_blocked_message("firefox"))
     profiles = _firefox_profiles()
     if not profiles:
         raise CookieError("No Firefox profile was found on this computer.")
     fallback = []
     for prof in profiles:
-        rows = _firefox_rows(prof, domain)
+        try:
+            rows = _firefox_rows(prof, domain)
+        except PermissionError:
+            raise CookieError(_blocked_message("firefox")
+                              if sys.platform == "darwin" else
+                              "Firefox's cookies could not be read: permission denied.")
         names = {r[4] for r in rows}
         if rows and all(n in names for n in required):
             return rows
@@ -155,6 +203,8 @@ def _from_ytdlp(browser: str, domain: str) -> list[tuple]:
     try:
         jar = extract_cookies_from_browser(browser, logger=_QuietLogger())
     except Exception as e:
+        if _mac_blocked(browser):
+            raise CookieError(_blocked_message(browser))
         hint = ""
         if browser == "safari":
             hint = (" Safari's cookies need Full Disk Access: System Settings → "
